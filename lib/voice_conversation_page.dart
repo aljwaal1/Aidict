@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_tts/flutter_tts.dart';
 
+import 'local_voice.dart';
+
 /// Voice capture follows device speech service availability; offline recognition
 /// is not guaranteed, and no recording is stored by this screen.
 class VoiceConversationPage extends StatefulWidget {
@@ -50,18 +52,45 @@ class _VoiceConversationPageState extends State<VoiceConversationPage> {
   }
 
   Future<void> translateCaptured() async {
-    if (recognized.trim().isEmpty || busy) return;
-    await speech.stop();
-    setState(() { listening = false; busy = true; message = ''; });
+    final phrase = recognized;
+    if (phrase.trim().isEmpty || busy) return;
+    final from = source;
+    final to = target;
+    setState(() { busy = true; message = ''; translated = ''; });
     try {
-      final output = await widget.translate(recognized, source, target);
+      await speech.stop();
+      if (!mounted) return;
+      setState(() => listening = false);
+      final output = await widget.translate(phrase, from, to);
       if (!mounted) return;
       setState(() => translated = output);
-      await tts.setLanguage(target == 'ar' ? 'ar' : 'en-US');
-      await tts.speak(output);
-    } catch (e) {
-      if (mounted) setState(() => message = 'تعذرت الترجمة أو قراءة الصوت: $e');
+      await _speakTranslation(output, to);
+    } catch (_) {
+      if (mounted) setState(() => message = 'تعذّرت الترجمة الصوتية. تحقق من الاتصال وحاول مرة أخرى.');
     } finally { if (mounted) setState(() => busy = false); }
+  }
+
+  Future<void> _speakTranslation(String output, String language) async {
+    final languageName = language == 'ar' ? 'العربية' : 'الإنجليزية';
+    try {
+      final playback = await speakWithLocalVoice(
+        text: output,
+        language: language,
+        availableVoices: () async => tts.getVoices,
+        selectVoice: (voice) async => await tts.setVoice(voice) == 1,
+        prepare: (rate) async {
+          await tts.setSpeechRate(rate);
+          if (mounted) await tts.awaitSpeakCompletion(true);
+        },
+        speak: (text) async => await tts.speak(text, focus: true) == 1,
+        isActive: () => mounted,
+      );
+      if (mounted && playback == LocalVoiceResult.unavailable) {
+        setState(() => message = 'لا يتوفر صوت محلي للنطق باللغة $languageName. نزّل صوتًا من إعدادات تحويل النص إلى كلام في الجهاز. الترجمة النصية متاحة.');
+      }
+    } catch (_) {
+      if (mounted) setState(() => message = 'تعذّر تشغيل الصوت المحلي. تحقق من إعدادات النطق في الجهاز. الترجمة النصية متاحة.');
+    }
   }
 
   @override void dispose() {
@@ -94,7 +123,7 @@ class _VoiceConversationPageState extends State<VoiceConversationPage> {
       const SizedBox(height: 16),
       Text('الترجمة:', style: Theme.of(context).textTheme.titleMedium),
       SelectableText(translated.isEmpty ? '—' : translated),
-      if (message.isNotEmpty) Text(message),
+      if (message.isNotEmpty) Semantics(liveRegion: true, child: Text(message)),
     ]),
   );
 }
