@@ -73,7 +73,7 @@ class _VoiceConversationPageState extends State<VoiceConversationPage> {
   @override Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('محادثة صوتية بين شخصين')),
     body: ListView(padding: const EdgeInsets.all(16), children: [
-      const Text('التعرف على الصوت قد يحتاج الإنترنت بحسب خدمات الجهاز. اضغط على المتحدث ثم ترجمة ونطق.'),
+      const Text('قد يحتاج التعرف على الصوت إلى الإنترنت حسب خدمات الجهاز. عند الضغط على «ترجمة ونطق»، يُرسل النص المتعرّف عليه إلى خدمة MyMemory للترجمة.'),
       const SizedBox(height: 20),
       Row(children: [
         Expanded(child: FilledButton.icon(

@@ -51,6 +51,7 @@ class _TranslationPageState extends State<TranslationPage> {
   String dictionaryAnswer = '';
   final manager = OnDeviceTranslatorModelManager();
   bool offline = true, busy = false;
+  TranslationRequest? resultRequest;
   String source = 'ar', target = 'en', result = '', status = '';
   List<String> history = [], favorites = [];
 
@@ -96,25 +97,25 @@ class _TranslationPageState extends State<TranslationPage> {
     }
   }
 
-  Future<String> _translateOffline(String text) async {
-    if (!TranslationPolicy.allowsOfflinePair(source, target)) {
+  Future<String> _translateOffline(TranslationRequest request) async {
+    if (!TranslationPolicy.allowsOfflinePair(request.source, request.target)) {
       throw StateError('الترجمة المحلية تدعم العربية والإنجليزية فقط');
     }
-    final from = source == 'ar' ? TranslateLanguage.arabic : TranslateLanguage.english;
-    final to = target == 'ar' ? TranslateLanguage.arabic : TranslateLanguage.english;
+    final from = request.source == 'ar' ? TranslateLanguage.arabic : TranslateLanguage.english;
+    final to = request.target == 'ar' ? TranslateLanguage.arabic : TranslateLanguage.english;
     if (!await manager.isModelDownloaded(from.bcpCode) ||
         !await manager.isModelDownloaded(to.bcpCode)) {
       throw StateError('نزّل نموذجي العربية والإنجليزية أولًا');
     }
     final translator = OnDeviceTranslator(sourceLanguage: from, targetLanguage: to);
-    try { return await translator.translateText(text); }
+    try { return await translator.translateText(request.text); }
     finally { await translator.close(); }
   }
 
-  Future<String> _translateOnline(String text, {String? fromCode, String? toCode}) async {
+  Future<String> _translateOnline(String text, {required String fromCode, required String toCode}) async {
     if (text.length > 450) throw StateError('الترجمة المتصلة التجريبية محدودة بـ450 حرفًا');
     final uri = Uri.https('api.mymemory.translated.net', '/get',
-        {'q': text, 'langpair': '${fromCode ?? source}|${toCode ?? target}'});
+        {'q': text, 'langpair': '$fromCode|$toCode'});
     final response = await http.get(uri).timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) throw StateError('خدمة الترجمة غير متاحة');
     final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -139,7 +140,7 @@ class _TranslationPageState extends State<TranslationPage> {
         if (recognized.text.trim().isEmpty) {
           _message('لم يُستخرج نص. التعرف العربي يحتاج محرك OCR إضافيًا.');
         } else {
-          setState(() { input.text = recognized.text; result = ''; });
+          setState(() { input.text = recognized.text; _clearResult(); });
           _message('تم استخراج النص. راجعه ثم اضغط ترجمة.');
         }
       } finally { await recognizer.close(); }
@@ -154,7 +155,7 @@ class _TranslationPageState extends State<TranslationPage> {
     try {
       final extracted = await DocumentTextReader.selectAndExtract();
       if (extracted == null || !mounted) return;
-      setState(() { input.text = extracted; result = ''; });
+      setState(() { input.text = extracted; _clearResult(); });
       _message('تم استخراج النص. خدمة الترجمة الحالية تقبل نصوصًا قصيرة فقط؛ اختر مقطعًا للترجمة.');
     } catch (e) {
       _message('تعذر استخراج المستند: $e');
@@ -163,28 +164,56 @@ class _TranslationPageState extends State<TranslationPage> {
     }
   }
 
+  bool _matchesCurrent(TranslationRequest request) => request.matches(
+    text: input.text, source: source, target: target, offline: offline,
+  );
+
   Future<void> _translate() async {
-    final value = input.text.trim();
-    if (busy || value.isEmpty) return;
-    setState(() { busy = true; status = ''; });
+    final request = TranslationRequest(
+      text: input.text, source: source, target: target, offline: offline,
+    );
+    if (busy) return;
+    if (request.text.isEmpty) { _message('اكتب نصًا أو الصقه للترجمة.'); return; }
+    setState(() { busy = true; status = ''; _clearResult(); });
     try {
-      final translated = offline
-          ? await _translateOffline(value)
-          : await _translateOnline(value);
-      if (!mounted) return;
+      final translated = await request.dispatch(
+        useOffline: _translateOffline,
+        useOnline: (submitted) => _translateOnline(submitted.text,
+            fromCode: submitted.source, toCode: submitted.target),
+      );
+      if (!mounted || !_matchesCurrent(request)) return;
       setState(() {
         result = translated;
-        history.insert(0, '$source → $target | $value | $translated');
+        resultRequest = request;
+        history.insert(0, request.historyEntry(translated));
         if (history.length > 100) history = history.take(100).toList();
       });
       await _save();
-    } catch (e) { _message(e.toString()); }
-    finally { if (mounted) setState(() => busy = false); }
+    } on StateError catch (e) {
+      if (mounted && _matchesCurrent(request)) _message(e.message.toString());
+    } catch (_) {
+      if (mounted && _matchesCurrent(request)) {
+        _message(request.offline
+            ? 'تعذرت الترجمة المحلية. تحقق من جاهزية النموذجين وحاول مرة أخرى.'
+            : 'تعذرت الترجمة عبر الإنترنت. تحقق من الاتصال وحاول مرة أخرى.');
+      }
+    } finally { if (mounted) setState(() => busy = false); }
+  }
+
+  void _clearResult() {
+    result = '';
+    resultRequest = null;
+  }
+
+  void _onInputChanged(String value) {
+    final submitted = resultRequest;
+    if (submitted != null && !_matchesCurrent(submitted)) setState(_clearResult);
   }
 
   Future<void> _favorite() async {
-    if (result.isEmpty) return;
-    final value = '$source → $target | ${input.text} | $result';
+    final submitted = resultRequest;
+    if (submitted == null || result.isEmpty || !_matchesCurrent(submitted)) return;
+    final value = submitted.historyEntry(result);
     setState(() {
       if (favorites.contains(value)) { favorites.remove(value); }
       else { favorites.insert(0, value); }
@@ -193,12 +222,13 @@ class _TranslationPageState extends State<TranslationPage> {
   }
 
   void _changeMode(bool useOffline) {
+    if (busy) return;
     setState(() {
       offline = useOffline;
       if (offline && !TranslationPolicy.allowsOfflinePair(source, target)) {
         source = 'ar'; target = 'en';
       }
-      result = ''; status = '';
+      _clearResult(); status = '';
     });
   }
 
@@ -206,17 +236,18 @@ class _TranslationPageState extends State<TranslationPage> {
     final options = offline ? const ['ar', 'en'] : languageNames.keys.toList();
     final selected = isSource ? source : target;
     return Expanded(child: DropdownButtonFormField<String>(
+      key: ValueKey((isSource, offline, selected)),
       initialValue: selected, isExpanded: true,
       decoration: InputDecoration(border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14))),
       items: options.map((code) => DropdownMenuItem(
           value: code, child: Text(languageNames[code] ?? code))).toList(),
-      onChanged: (code) {
-        if (code == null) return;
+      onChanged: busy ? null : (code) {
+        if (code == null || busy) return;
         setState(() {
           if (isSource) { source = code; if (offline) target = code == 'ar' ? 'en' : 'ar'; }
           else { target = code; if (offline) source = code == 'ar' ? 'en' : 'ar'; }
-          result = '';
+          _clearResult();
         });
       },
     ));
@@ -239,21 +270,26 @@ class _TranslationPageState extends State<TranslationPage> {
           ButtonSegment(value: true, icon: Icon(Icons.wifi_off), label: Text('دون إنترنت')),
           ButtonSegment(value: false, icon: Icon(Icons.wifi), label: Text('عبر الإنترنت')),
         ],
-        selected: {offline}, onSelectionChanged: (s) => _changeMode(s.first),
+        selected: {offline}, onSelectionChanged: busy ? null : (s) => _changeMode(s.first),
       ),
       if (offline) Padding(padding: const EdgeInsets.only(top: 12),
         child: OutlinedButton.icon(onPressed: busy ? null : _downloadModels,
           icon: const Icon(Icons.download), label: const Text('تنزيل نماذج العربية والإنجليزية'))),
+      if (!offline) const Padding(
+        padding: EdgeInsets.only(top: 12),
+        child: Text('يُرسل النص إلى خدمة MyMemory عند الضغط على «ترجمة». للنصوص الخاصة استخدم وضع دون إنترنت.'),
+      ),
       const SizedBox(height: 16),
       Row(children: [
         _languageSelector(true),
-        IconButton(icon: const Icon(Icons.swap_horiz), onPressed: () {
-          setState(() { final previous = source; source = target; target = previous; result = ''; });
+        IconButton(tooltip: 'تبديل اللغتين', icon: const Icon(Icons.swap_horiz), onPressed: busy ? null : () {
+          setState(() { final previous = source; source = target; target = previous; _clearResult(); });
         }),
         _languageSelector(false),
       ]),
       const SizedBox(height: 14),
       TextField(controller: input, maxLines: 5, minLines: 3,
+        readOnly: busy, onChanged: _onInputChanged,
         decoration: const InputDecoration(labelText: 'النص المراد ترجمته',
           border: OutlineInputBorder())),
       const SizedBox(height: 10),
@@ -270,9 +306,13 @@ class _TranslationPageState extends State<TranslationPage> {
       Row(children: [
         Expanded(child: FilledButton.icon(onPressed: busy ? null : _translate,
           icon: const Icon(Icons.translate), label: const Text('ترجمة'))),
-        IconButton(tooltip: 'لصق', icon: const Icon(Icons.content_paste), onPressed: () async {
+        IconButton(tooltip: 'لصق', icon: const Icon(Icons.content_paste), onPressed: busy ? null : () async {
           final value = await Clipboard.getData(Clipboard.kTextPlain);
-          if (value?.text != null) input.text = value!.text!;
+          if (!mounted || busy) return;
+          if (value?.text != null) {
+            input.text = value!.text!;
+            _onInputChanged(input.text);
+          }
         }),
       ]),
       if (busy) const LinearProgressIndicator(),
@@ -281,7 +321,7 @@ class _TranslationPageState extends State<TranslationPage> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('الترجمة', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
-          SelectableText(result),
+          SelectableText(result, textDirection: resultRequest?.target == 'ar' ? TextDirection.rtl : TextDirection.ltr),
           Row(mainAxisAlignment: MainAxisAlignment.end, children: [
             IconButton(tooltip: 'نسخ الترجمة', onPressed: () => Clipboard.setData(ClipboardData(text: result)),
               icon: const Icon(Icons.copy)),

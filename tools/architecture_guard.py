@@ -13,7 +13,9 @@ checks = {
     "file_picker modern dependency": bool(re.search(r"file_picker:\s*\^11\.", pubspec)),
     "Android API 36": "compileSdk = 36" in workflow,
     "offline translation strictly AR/EN": all(s in policy for s in ("source == 'ar' && target == 'en'", "source == 'en' && target == 'ar'")),
-    "no fallback from offline to online": "offline\n          ? await _translateOffline(value)\n          : await _translateOnline(value)" in main,
+    "mode routing uses the tested request snapshot": all(fragment in main for fragment in (
+        "await request.dispatch(", "useOffline: _translateOffline", "fromCode: submitted.source, toCode: submitted.target",
+    )),
     "voice conversation connected": "VoiceConversationPage(" in main,
     "flutter lints declared": "flutter_lints:" in pubspec,
     "CI produces an APK artifact": "Aidict-debug-apk" in workflow,
